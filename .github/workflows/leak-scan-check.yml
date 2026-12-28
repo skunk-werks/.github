@@ -1,0 +1,14 @@
+# Scans every pull request and every push to main for committed secrets. This repository holds the shared check.
+name: Leak scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  leak-scan:
+    uses: ./.github/workflows/leak-scan.yml

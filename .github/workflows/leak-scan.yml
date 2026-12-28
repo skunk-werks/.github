@@ -1,0 +1,49 @@
+# Reusable leak scan for every Skunk Werks repository.
+#
+# Scans the commits a pull request or a push adds for committed secrets, with a checksum-pinned Gitleaks binary.
+# Findings are redacted in the log. The Gitleaks defaults apply, plus the calling repository's .gitleaks.toml
+# when it has one.
+name: Leak scan
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned Gitleaks
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL --retry 2 --max-time 60 --proto '=https' -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
+          echo "${sha256}  gitleaks.tar.gz" | sha256sum --check
+          mkdir scanner
+          tar -xzf gitleaks.tar.gz -C scanner gitleaks
+          echo "$RUNNER_TEMP/scanner" >> "$GITHUB_PATH"
+      - name: Scan the commits this change adds
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # A new branch and a forced push have no base commit in this clone: scan the head commit alone.
+          if [ -n "$BASE" ] && git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            range="${BASE}..${HEAD}"
+          else
+            range="-1 ${HEAD}"
+          fi
+          gitleaks git . --redact --no-banner --log-opts="$range"
