@@ -2,7 +2,7 @@
 #
 # Scans the commits a pull request or a push adds for committed secrets, with a checksum-pinned Gitleaks binary.
 # Findings are redacted in the log. The Gitleaks defaults apply, plus the calling repository's .gitleaks.toml
-# when it has one.
+# and .gitleaksignore as they are at the base commit. Inline allow comments do not excuse a finding.
 name: Leak scan
 
 on:
@@ -40,10 +40,21 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          # A new branch and a forced push have no base commit in this clone: scan the head commit alone.
+          policy="$RUNNER_TEMP/leak-scan-policy"
+          mkdir -p "$policy"
           if [ -n "$BASE" ] && git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             range="${BASE}..${HEAD}"
+            # The scan rules come from the base commit, so a change cannot loosen the rules that judge it.
+            git show "${BASE}:.gitleaks.toml" > "$policy/gitleaks.toml" 2>/dev/null || rm -f "$policy/gitleaks.toml"
+            git show "${BASE}:.gitleaksignore" > "$policy/.gitleaksignore" 2>/dev/null || rm -f "$policy/.gitleaksignore"
           else
-            range="-1 ${HEAD}"
+            # A new branch and a forced push have no base commit in this clone: scan the whole history with the defaults.
+            range="${HEAD}"
           fi
-          gitleaks git . --redact --no-banner --log-opts="$range"
+          [ -s "$policy/gitleaks.toml" ] || printf '[extend]\nuseDefault = true\n' > "$policy/gitleaks.toml"
+          # Gitleaks also reads .gitleaksignore from the scanned folder. Only the base commit's copy may apply.
+          rm -f .gitleaksignore
+          # Merge commits show their changes against the first parent, so a secret added while merging is scanned too.
+          gitleaks git . --redact --no-banner --ignore-gitleaks-allow \
+            --config "$policy/gitleaks.toml" --gitleaks-ignore-path "$policy" \
+            --log-opts="--diff-merges=first-parent $range"
